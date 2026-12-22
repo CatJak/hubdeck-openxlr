@@ -1,0 +1,224 @@
+{
+  "id": "io.github.catjak.openxlr",
+  "name": "OpenXLR",
+  "version": "0.1.0",
+  "command": "node plugin.js",
+  "permissions": [
+    "files"
+  ],
+  "actions": [
+    {
+      "id": "channel",
+      "name": "Channel",
+      "description": "One channel of OpenXLR's mixer. A fader, knob, roller or the dial sets its volume; a press mutes it in every mix, and the next press opens it again in the mixes it was heard in before. Red while muted.",
+      "icon": "sliders-horizontal",
+      "inputs": [
+        "press",
+        "turn",
+        "slide"
+      ],
+      "params": [
+        {
+          "key": "channel",
+          "label": "Channel",
+          "type": "text",
+          "default": "",
+          "help": "Its name or id in OpenXLR, e.g. Game, Music, Browser, System, Voice Chat, SFX or XLR 1."
+        },
+        {
+          "key": "step",
+          "label": "Each tick of a knob or roller",
+          "type": "select",
+          "default": "2",
+          "options": [
+            [
+              "1",
+              "1%"
+            ],
+            [
+              "2",
+              "2%"
+            ],
+            [
+              "5",
+              "5%"
+            ],
+            [
+              "10",
+              "10%"
+            ]
+          ],
+          "help": "A fader needs no step: it sets the level it stands at."
+        }
+      ]
+    },
+    {
+      "id": "mix",
+      "name": "Mix",
+      "description": "The master of one of OpenXLR's mixes. A fader, knob, roller or the dial sets its volume; a press mutes it. Red while muted.",
+      "icon": "volume-2",
+      "inputs": [
+        "press",
+        "turn",
+        "slide"
+      ],
+      "params": [
+        {
+          "key": "mix",
+          "label": "Mix",
+          "type": "text",
+          "default": "",
+          "help": "Its name or id in OpenXLR, e.g. Monitor A, Monitor B, Stream or Chat."
+        },
+        {
+          "key": "step",
+          "label": "Each tick of a knob or roller",
+          "type": "select",
+          "default": "2",
+          "options": [
+            [
+              "1",
+              "1%"
+            ],
+            [
+              "2",
+              "2%"
+            ],
+            [
+              "5",
+              "5%"
+            ],
+            [
+              "10",
+              "10%"
+            ]
+          ],
+          "help": "A fader needs no step: it sets the level it stands at."
+        }
+      ]
+    },
+    {
+      "id": "mic",
+      "name": "Microphone",
+      "description": "The audio interface's microphone input. A knob, roller or the dial sets its gain; a press mutes it on the interface itself. Red while muted.",
+      "icon": "mic",
+      "inputs": [
+        "press",
+        "turn"
+      ],
+      "params": [
+        {
+          "key": "step",
+          "label": "Each tick of a knob or roller",
+          "type": "select",
+          "default": "1",
+          "options": [
+            [
+              "1",
+              "1 dB"
+            ],
+            [
+              "2",
+              "2 dB"
+            ],
+            [
+              "3",
+              "3 dB"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "headphones",
+      "name": "Headphone volume",
+      "description": "The volume of the audio interface's headphone output, for a knob, roller or the dial.",
+      "icon": "headphones",
+      "inputs": [
+        "turn"
+      ],
+      "params": [
+        {
+          "key": "step",
+          "label": "Each tick of a knob or roller",
+          "type": "select",
+          "default": "2",
+          "options": [
+            [
+              "1",
+              "1%"
+            ],
+            [
+              "2",
+              "2%"
+            ],
+            [
+              "5",
+              "5%"
+            ],
+            [
+              "10",
+              "10%"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "phantom",
+      "name": "48V phantom power",
+      "description": "Switches the microphone input's 48V phantom power on or off. Press once to arm it, again within 3 seconds to switch. Red while 48V is on.",
+      "icon": "zap",
+      "inputs": [
+        "press"
+      ],
+      "params": []
+    },
+    {
+      "id": "lowimpedance",
+      "name": "Low impedance",
+      "description": "Switches the audio interface's low impedance mode for headphones on or off. Red while it is on.",
+      "icon": "headphones",
+      "inputs": [
+        "press"
+      ],
+      "params": []
+    },
+    {
+      "id": "profile",
+      "name": "Profile",
+      "description": "Loads one of OpenXLR's profiles. Red on the one that was loaded or saved last.",
+      "icon": "layers",
+      "inputs": [
+        "press"
+      ],
+      "params": [
+        {
+          "key": "profile",
+          "label": "Profile",
+          "type": "text",
+          "default": "",
+          "help": "Its name in OpenXLR."
+        }
+      ]
+    },
+    {
+      "id": "clip",
+      "name": "Soundboard clip",
+      "description": "Plays one clip of OpenXLR's soundboard, the way the clip is set there: again on top, from the start, on and off, or only while the key is held. Red while it plays.",
+      "icon": "music",
+      "inputs": [
+        "press"
+      ],
+      "params": [
+        {
+          "key": "clip",
+          "label": "Clip",
+          "type": "text",
+          "default": "",
+          "help": "Its name or id in OpenXLR's soundboard, which must be switched on."
+        }
+      ]
+    }
+  ]
+}
