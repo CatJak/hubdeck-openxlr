@@ -1,6 +1,6 @@
 {
   "name": "hubdeck-openxlr",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "HubDeck plugin for OpenXLR: mixer channels, mixes, the microphone and the soundboard on the deck",
   "scripts": {
     "test": "node test/e2e.mjs"

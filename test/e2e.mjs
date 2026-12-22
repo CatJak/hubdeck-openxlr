@@ -8,7 +8,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { WebSocketServer } from "ws";
-import { FakeOpenXlr } from "./fake-openxlr.mjs";
+import { FakeOpenXlr, MODELS, attach, unit, wave } from "./fake-openxlr.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const work = mkdtempSync(join(tmpdir(), "hubdeck-openxlr-"));
@@ -161,10 +161,29 @@ test("a fast turn counts every tick but sends only the latest value", async () =
   await sleep(350);
   xlr.delay = 0;
   const values = xlr.commands.splice(0).map((c) => c.value);
-  assert.deepEqual(values, [0.55, 1]);
+  assert.ok(values.length <= 2, `at most the first and the last: ${values}`);
+  assert.equal(values.at(-1), 1);
   assert.equal(find("game").volume, 1);
   xlr.change((s) => (find("game").volume = 0.5));
   await title("keys.0", "Game\n50%", "a change made in OpenXLR shows");
+});
+
+test("a state from before a change that arrives after its answer turns nothing back", async () => {
+  // OpenXLR 0.9.10 does this while several things change at once
+  xlr.stale = 120;
+  turn("knobs.1", 30);
+  await sent(1, "up");
+  assert.equal(titles["keys.3"], "Mic\n70 dB", "not back to what it was");
+  turn("knobs.1", -1);
+  assert.equal((await sent(1, "one down"))[0].value, 69, "counted from where it is");
+  press("knobs.1");
+  await sent(1, "mute");
+  press("knobs.1");
+  assert.equal((await sent(1, "open again"))[0].value, false);
+  await sleep(150);
+  xlr.stale = 0;
+  xlr.change((s) => (s.state.gainDb = 40));
+  await title("keys.3", "Mic\n40 dB", "a change made elsewhere shows all the same");
 });
 
 test("a fader sets the level it stands at", async () => {
@@ -390,6 +409,212 @@ test("a refusal and a silent OpenXLR both show, and the real value comes back", 
   xlr.commands.splice(0);
 });
 
+// ---- other hardware than a first-generation Wave XLR ----
+
+const HARDWARE = {
+  "keys.20": ["mic", {}],
+  "keys.21": ["mic", { input: "2" }],
+  "keys.22": ["phantom", {}],
+  "keys.23": ["phantom", { input: "2" }],
+  "keys.24": ["lowimpedance", {}],
+  "knobs.4": ["mic", { input: "2", interface: "" }],
+  "rollers.4": ["headphones", { output: "1" }],
+  "rollers.5": ["headphones", { output: "2" }],
+};
+const showing = (controls) => appear(controls);
+const hiding = (controls) => Object.keys(controls).forEach((context) => event("willDisappear", context));
+
+test("every interface OpenXLR supports: what it has works, what it lacks is said", async () => {
+  showing(HARDWARE);
+  for (const { name, capabilities: c } of MODELS) {
+    xlr.change((s) => attach(s, unit(name, "1-1")));
+    const pro = c.xlrInputs === 2;
+    const mic = pro ? "Mic 1" : "Mic";
+    await title("keys.20", `${mic}\n10 dB`, name);
+    turn("knobs.1", 99);
+    assert.deepEqual(await sent(1, name), [{ cmd: "set", control: "gain", value: c.gainMaxDb }]);
+    await title("keys.20", `${mic}\n${c.gainMaxDb} dB`, name);
+    assert.equal(titles["keys.21"], pro ? "Mic 2\n20 dB" : "No input 2\non this device", name);
+    assert.equal(titles["keys.22"], !c.phantom ? "No 48V\non this device" : pro ? "48V 1\noff" : "48V\noff", name);
+    assert.equal(titles["keys.23"], !c.phantom ? "No 48V\non this device" : pro ? "48V 2\noff" : "No input 2\non this device", name);
+    assert.equal(titles["keys.24"], c.lowImpedance ? "Low impedance\noff" : "No low impedance\non this device", name);
+    assert.equal(titles["rollers.4"], pro ? "Headphones 1\n50%" : "Headphones\n50%", name);
+    assert.equal(titles["rollers.5"], pro ? "Headphones 2\n50%" : "No headphones 2\non this device", name);
+  }
+});
+
+test("the second input and the second headphones of a Wave XLR Pro", async () => {
+  xlr.change((s) => attach(s, unit("Wave XLR Pro", "1-1")));
+  await title("keys.21", "Mic 2\n20 dB", "input 2");
+  xlr.delay = 50;
+  turn("knobs.4", 5);
+  await title("keys.21", "Mic 2\n25 dB", "shown at once", 45);
+  assert.equal(titles["keys.20"], "Mic 1\n10 dB", "input 1 stays");
+  assert.deepEqual(await sent(1, "gain 2"), [{ cmd: "set", control: "gain2", value: 25 }]);
+  xlr.delay = 0;
+  press("knobs.4");
+  assert.deepEqual(await sent(1, "mute 2"), [{ cmd: "set", control: "mute2", value: true }]);
+  await title("keys.21", "Mic 2\nMuted", "muted");
+  assert.equal(titles["keys.20"], "Mic 1\n10 dB");
+  assert.equal(leds["knobs.4"], "#ff0000");
+  press("keys.21");
+  await sent(1, "open 2");
+  turn("rollers.5", 5);
+  assert.deepEqual(await sent(1, "headphones 2"), [{ cmd: "set", control: "hp2VolumeDb", value: -24 }]);
+  assert.equal(titles["rollers.4"], "Headphones 1\n50%", "headphones 1 stay");
+  press("keys.23");
+  await title("keys.23", "Press again\nfor 48V 2 on", "armed");
+  press("keys.23");
+  assert.deepEqual(await sent(1, "48V 2"), [{ cmd: "set", control: "phantom2", value: true }]);
+});
+
+test("a Wave XLR Pro's wait after 48V is counted down, and a press then sends nothing", async () => {
+  const settle = (seconds) => xlr.change(({ state }) => Object.assign(state, { mute2: seconds > 0, phantomSettling2: seconds > 0, phantomSettleSeconds2: seconds }));
+  event("willDisappear", "dial");
+  appear({ dial: ["mic", { input: "2" }] });
+  settle(13);
+  await title("keys.21", "Mic 2\n48V: 13 s", "the microphone");
+  await title("keys.23", "48V 2\non, wait 13 s", "48V");
+  await until(() => /MUTED.*48V: 13 s/.test(images.dial), "the dial");
+  assert.equal(titles["keys.20"], "Mic 1\n10 dB", "the other input");
+  settle(12);
+  await title("keys.21", "Mic 2\n48V: 12 s", "a second later");
+  press("keys.21");
+  await title("keys.21", "48V settling\nwait 12 s", "a press says why");
+  await sent(0, "an unmute the interface would not take");
+  settle(0);
+  await title("keys.21", "Mic 2\n25 dB", "open again", 4000);
+  await title("keys.23", "48V 2\non", "done");
+  // OpenXLR counts on every model, but only the Pro holds its microphone
+  xlr.change((s) => (attach(s, unit("Wave XLR", "1-1")), Object.assign(s.state, { phantom: true, mute: true, phantomSettling: true, phantomSettleSeconds: 9 })));
+  await title("keys.20", "Mic\nMuted", "simply muted");
+  await title("keys.22", "48V\non", "simply on");
+  press("keys.20");
+  assert.deepEqual(await sent(1, "unmute"), [{ cmd: "set", control: "mute", value: false }]);
+  hiding(HARDWARE);
+});
+
+test("several interfaces at once: each control works on the one it names", async () => {
+  const second = unit("Wave:3", "1-6", { enabled: true, connected: true });
+  const spare = unit("Wave XLR MK.2", "1-7");
+  const one = unit("XLR Dock", "1-8", { enabled: true, connected: true });
+  const two = unit("XLR Dock", "1-9", { enabled: true, connected: true });
+  xlr.change((s) => attach(s, unit("Wave XLR", "1-1"), second, spare, one, two));
+  const controls = {
+    "keys.20": ["mic", {}],
+    "keys.21": ["mic", { interface: "wave:3" }],
+    "knobs.4": ["mic", { interface: "Elgato Wave:3 (1-6)" }],
+    "rollers.4": ["headphones", { interface: "Wave:3" }],
+    "keys.22": ["phantom", { interface: "Wave:3" }],
+    "keys.23": ["mic", { interface: "Wave XLR MK.2" }],
+    "keys.24": ["mic", { interface: "Yeti" }],
+    "keys.25": ["mic", { interface: "XLR Dock" }],
+    "knobs.5": ["mic", { interface: "1-9" }],
+    "keys.26": ["lowimpedance", { interface: "1-9" }],
+    "keys.27": ["mic", { interface: "Wave XLR" }],
+    "keys.28": ["phantom", { interface: "1-9" }],
+  };
+  showing(controls);
+  await title("keys.21", "Wave:3\n10 dB", "by its model");
+  await title("keys.20", "Mic\n10 dB", "blank: the main one");
+  await title("keys.22", "No 48V\non this device", "what that one lacks");
+  await title("keys.23", "Interface not\nused in OpenXLR", "attached only");
+  await title("keys.24", "No interface\nYeti", "not there");
+  await title("keys.25", "2 are called\nXLR Dock", "two of a kind");
+  await title("keys.27", "Wave XLR\n10 dB", "the main one by name, though others' names hold it too");
+  turn("knobs.4", 50);
+  assert.deepEqual(await sent(1, "its gain"), [{ cmd: "setWaveControl", device: second.id, control: "gain", value: 40 }]);
+  await title("keys.21", "Wave:3\n40 dB", "at its own end");
+  assert.equal(titles["keys.20"], "Mic\n10 dB", "the main one stays");
+  press("knobs.4");
+  assert.deepEqual(await sent(1, "its mute"), [{ cmd: "setWaveControl", device: second.id, control: "mute", value: true }]);
+  await title("keys.21", "Wave:3\nMuted", "muted");
+  feedback = [];
+  turn("rollers.4", 5);
+  assert.deepEqual(await sent(1, "its headphones"), [{ cmd: "setWaveControl", device: second.id, control: "hpVolumeDb", value: -24 }]);
+  assert.equal(feedback[0].caption, "Phones Wave:3 60%");
+  turn("knobs.5", 1);
+  assert.deepEqual(await sent(1, "one of two by its port"), [{ cmd: "setWaveControl", device: two.id, control: "gain", value: 11 }]);
+  press("keys.26");
+  assert.deepEqual(await sent(1, "its low impedance"), [{ cmd: "setWaveControl", device: two.id, control: "lowImpedance", value: true }]);
+  press("keys.28");
+  await title("keys.28", "Press again\nfor 48V on", "48V asks there too");
+  press("keys.28");
+  assert.deepEqual(await sent(1, "its 48V"), [{ cmd: "setWaveControl", device: two.id, control: "phantom", value: true }]);
+  press("keys.27");
+  assert.deepEqual(await sent(1, "the main one by name"), [{ cmd: "set", control: "mute", value: true }]);
+  press("keys.23");
+  await sent(0, "nothing to one that isn't used");
+  xlr.change(() => Object.assign(second, { connected: false, state: null }));
+  await title("keys.21", "No audio\ninterface", "unplugged");
+  hiding(controls);
+});
+
+test("the microphone behind a channel: another brand's, or an interface's", async () => {
+  const mic = (id, name, more) => ({ ...find("xlr1"), id, name, mutedIn: [], captureSource: `alsa_input.${id}`, ...more });
+  const second = unit("Wave:3", "1-6", { enabled: true, connected: true });
+  const spare = unit("Wave:1", "1-7");
+  xlr.change((s) => {
+    attach(s, unit("Wave XLR Pro", "1-1"), second, spare);
+    s.mixer.channels.push(
+      mic("yeti", "Podcast Mic", { captureGain: { gainDb: 12.4, minDb: -60, maxDb: 10.5, hardware: false, muted: false } }),
+      mic("brio", "Webcam", { captureGain: { gainDb: 36, minDb: 18, maxDb: 54, hardware: true } }),
+      mic("gone", "Old Mic", {}),
+      mic("desk", "Desk", { unitInput: { unit: second.id, input: 1, primary: false } }),
+      mic("guest", "Guest", { unitInput: { unit: "0fd9:00b4@1-1", input: 2, primary: true } }),
+      mic("spare", "Spare", { binding: { kind: "source", unit: spare.id } }),
+      mic("copy", "Copy", { captureConnected: true, binding: { kind: "source", unit: "0fd9:00b4@1-1" } }),
+    );
+    find("yeti").captureGain.gainDb = -3.4;
+  });
+  const controls = {
+    "keys.20": ["mic", { channel: "podcast mic" }],
+    "knobs.4": ["mic", { channel: "Podcast Mic" }],
+    "knobs.5": ["mic", { channel: "Webcam", step: "3" }],
+    "keys.21": ["mic", { channel: "Old Mic" }],
+    "keys.22": ["mic", { channel: "Desk" }],
+    "keys.23": ["mic", { channel: "Guest", input: "1", interface: "Wave:3" }],
+    "keys.24": ["mic", { channel: "Spare" }],
+    "keys.25": ["mic", { channel: "Game" }],
+    "keys.26": ["mic", { channel: "Nobody" }],
+    "keys.27": ["mic", { channel: "Copy" }],
+  };
+  showing(controls);
+  await title("keys.20", "Podcast Mic\n-3 dB", "its gain can be under 0");
+  await title("keys.21", "Old Mic\nnot connected", "unplugged");
+  await title("keys.22", "Desk\n10 dB", "a second interface's input");
+  await title("keys.23", "Guest\n20 dB", "the channel decides, not the other settings");
+  await title("keys.24", "Interface not\nused in OpenXLR", "on an interface that isn't used");
+  await title("keys.25", "No mic gain\non Game", "an application");
+  await title("keys.26", "No channel\nNobody", "no such channel");
+  await title("keys.27", "No mic gain\non Copy", "a second channel on an input: the first one has its gain");
+  feedback = [];
+  turn("knobs.4", 1);
+  assert.deepEqual(await sent(1, "up"), [{ cmd: "setCaptureGain", channel: "yeti", value: -2 }]);
+  assert.equal(feedback[0].caption, "Podcast Mic -2 dB");
+  assert.ok(Math.abs(feedback[0].value - 58 / 70.5) < 0.001, "the gauge goes from its lowest to its highest");
+  turn("knobs.4", 99);
+  assert.deepEqual(await sent(1, "to the end"), [{ cmd: "setCaptureGain", channel: "yeti", value: 10.5 }]);
+  press("keys.20");
+  assert.deepEqual(await sent(1, "mute"), [{ cmd: "setCaptureMuted", channel: "yeti", value: true }]);
+  await title("keys.20", "Podcast Mic\nMuted", "muted");
+  assert.equal(leds["knobs.4"], "#ff0000");
+  turn("knobs.5", -9);
+  assert.deepEqual(await sent(1, "down to its lowest"), [{ cmd: "setCaptureGain", channel: "brio", value: 18 }]);
+  press("knobs.5");
+  await sent(0, "an OpenXLR that reports no mute has none to switch");
+  press("keys.22");
+  assert.deepEqual(await sent(1, "that interface's own mute"), [{ cmd: "setWaveControl", device: second.id, control: "mute", value: true }]);
+  press("keys.23");
+  assert.deepEqual(await sent(1, "input 2 of the main one"), [{ cmd: "set", control: "mute2", value: true }]);
+  hiding(controls);
+  xlr.change((s) => {
+    s.mixer.channels = s.mixer.channels.filter((c) => !c.captureSource);
+    const { connected, capabilities, state } = wave();
+    Object.assign(s, { connected, capabilities, state, waveInterfaces: undefined });
+  });
+});
+
 test("without the interface the mixer goes on; without the mixer the interface does", async () => {
   xlr.change((s) => Object.assign(s, { connected: false, state: undefined, capabilities: undefined }));
   await title("keys.3", "No audio\ninterface", "unplugged");
@@ -440,7 +665,10 @@ test("the manifest matches the plugin", async () => {
   const gainSteps = manifest.actions.find((a) => a.id === "mic").params[0].options;
   assert.ok(gainSteps.every(([value]) => Number.isInteger(Number(value))), "whole dB steps only");
   const source = readFileSync(join(root, "plugin.js"), "utf8");
-  for (const a of manifest.actions) assert.ok(source.includes(`case "${a.id}":`), `${a.id} is in the plugin`);
+  for (const a of manifest.actions) {
+    assert.ok(source.includes(`case "${a.id}":`), `${a.id} is in the plugin`);
+    for (const p of a.params) assert.ok(source.includes(`settings?.${p.key}`), `${a.id}'s ${p.key} is used`);
+  }
   assert.ok(!existsSync(join(root, "mutes.json")), "the test wrote only to its own folder");
 });
 
@@ -459,7 +687,7 @@ for (const [name, run] of tests) {
     failed++;
     console.log(`FAIL ${name}\n     ${e.message}`);
     xlr.commands.splice(0);
-    Object.assign(xlr, { delay: 0, refuse: null, answers: true });
+    Object.assign(xlr, { delay: 0, stale: 0, refuse: null, answers: true });
   }
 }
 plugin.kill();

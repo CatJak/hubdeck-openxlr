@@ -14,6 +14,8 @@ const ARMED_FOR = 3_000;
 const NOTICE_FOR = 2_500;
 /** At least this long between two values of one control: OpenXLR takes 100 commands a second. */
 const VALUE_EVERY = 40;
+/** how long a control goes by the value it was set to after OpenXLR has answered; old states stood for up to 154 ms */
+const KEPT_FOR = 500;
 
 const ws = new WebSocket(`ws://127.0.0.1:${HUBDECK_PORT}`);
 const xlr = new OpenXlr();
@@ -52,16 +54,16 @@ const ledOf = (context) => context.match(/^(?:.*\/)?((?:knobs|faders)\.\d+)$/)?.
 // ---------- changing values ----------
 
 /**
- * Values on their way to OpenXLR: name -> { value, next, context }. A control shows the value it was turned to from
- * the first tick, not what OpenXLR last reported, until OpenXLR has answered for it. While an answer is out only the
- * latest value waits, so a fast turn never queues up.
+ * Values on their way to OpenXLR: name -> { value, next, context, wake }. A control shows the value it was turned to
+ * from the first tick, not what OpenXLR last reported, until a moment after OpenXLR has answered for it. While an
+ * answer is out only the latest value waits, so a fast turn never queues up.
  */
 const changing = new Map();
 const now = (name, reported) => (changing.has(name) ? changing.get(name).value : reported);
 
 async function change(name, context, value, commands) {
   const busy = changing.get(name);
-  if (busy) return Object.assign(busy, { value, next: commands, context });
+  if (busy) return Object.assign(busy, { value, next: commands, context }).wake?.();
   const entry = { value, next: commands, context };
   changing.set(name, entry);
   let error = null;
@@ -70,6 +72,9 @@ async function change(name, context, value, commands) {
     entry.next = null;
     const answers = await Promise.all([...batch.map((c) => xlr.command(c)), sleep(VALUE_EVERY)]);
     error = answers.find((a) => a) ?? null;
+    // While several things change at once, OpenXLR can send a state from before this change after its answer. Going by
+    // that one, the next tick would count from the old value.
+    if (!error && !entry.next) await Promise.race([sleep(KEPT_FOR), new Promise((wake) => (entry.wake = wake))]);
   }
   changing.delete(name);
   if (error) refused(entry.context, error);
@@ -163,40 +168,40 @@ function target(action, settings) {
       };
     }
     case "mic":
-      return hardware("gain", "mic gain", (device, caps) => {
-        const max = caps.gainMaxDb || 75;
-        const gain = now("gain", device.gainDb);
-        const muted = now("micmute", Boolean(device.mute));
-        return {
-          name: "Mic",
-          value: gain / max,
-          text: `${Math.round(gain)} dB`,
-          muted,
-          // whole dB: the Wave XLR reports no finer, so a smaller step would never get anywhere
-          turned: (ticks) => clamp(Math.round(gain + ticks * (step || 1)), 0, max),
-          set: (context, v) => change("gain", context, v, [{ cmd: "set", control: "gain", value: v }]),
-          mute: caps.mute ? (context) => change("micmute", context, !muted, [{ cmd: "set", control: "mute", value: !muted }]) : null,
-        };
-      });
-    case "headphones":
-      return hardware("hpVolume", "headphones", (device) => {
-        // shown as OpenXLR shows it: 0% is -60 dB and 100% is 0 dB
-        const value = (60 + now("headphones", device.hpVolumeDb)) / 60;
-        return {
-          name: "Headphones",
-          value,
-          text: percent(value),
-          turned: (ticks) => Math.round((clamp(value + (ticks * (step || 2)) / 100, 0, 1) * 60 - 60) * 10) / 10,
-          set: (context, db) => change("headphones", context, db, [{ cmd: "set", control: "hpVolumeDb", value: db }]),
-        };
-      });
-    case "phantom":
+      return microphone(settings, step || 1);
+    case "headphones": {
+      const u = unit(settings);
+      const second = settings?.output === "2";
+      const lacks = u.problem ?? missing(u, "hpVolume", "headphones") ?? (second && !(u.capabilities.hpOutputs > 1) ? "No headphones 2\non this device" : null);
+      if (lacks) return { problem: lacks };
+      const control = second ? "hp2VolumeDb" : "hpVolumeDb";
+      // shown as OpenXLR shows it: 0% is -60 dB and 100% is 0 dB, on every interface
+      const value = (60 + now(`${control} ${u.id}`, u.state[control])) / 60;
+      const which = u.capabilities.hpOutputs > 1 ? (second ? " 2" : " 1") : "";
+      return {
+        name: u.model ? `Phones${which} ${u.model}` : `Headphones${which}`, // the number first: a long name is cut
+        value,
+        text: percent(value),
+        turned: (ticks) => Math.round((clamp(value + (ticks * (step || 2)) / 100, 0, 1) * 60 - 60) * 10) / 10,
+        set: (context, db) => u.set(control, context, db),
+      };
+    }
+    case "phantom": {
+      const u = unit(settings);
+      const input = inputOf(settings);
+      const lacks = u.problem ?? missing(u, "phantom", "48V") ?? noInput(u, input);
+      if (lacks) return { problem: lacks };
+      const control = `phantom${input === 2 ? "2" : ""}`;
+      const on = now(`${control} ${u.id}`, Boolean(u.state[control]));
+      const short48 = `48V${u.capabilities.xlrInputs > 1 ? ` ${input}` : ""}`;
+      return { name: u.model ? `${short48} ${u.model}` : short48, short48, on, settling: settling(u, input), toggle: (context) => u.set(control, context, !on) };
+    }
     case "lowimpedance": {
-      const control = action === "phantom" ? "phantom" : "lowImpedance";
-      return hardware(control, action === "phantom" ? "48V" : "low impedance", (device) => {
-        const on = now(control, Boolean(device[control]));
-        return { name: action === "phantom" ? "48V" : "Low impedance", on, toggle: (context) => change(control, context, !on, [{ cmd: "set", control, value: !on }]) };
-      });
+      const u = unit(settings);
+      const lacks = u.problem ?? missing(u, "lowImpedance", "low impedance");
+      if (lacks) return { problem: lacks };
+      const on = now(`lowImpedance ${u.id}`, Boolean(u.state.lowImpedance));
+      return { name: u.model ? `Low Z ${u.model}` : "Low impedance", on, toggle: (context) => u.set("lowImpedance", context, !on) };
     }
     case "profile": {
       const wanted = String(settings?.profile ?? "").trim();
@@ -219,12 +224,111 @@ function target(action, settings) {
   }
 }
 
-/** A control of the interface itself: there only while it is plugged in, and only if it has that control. */
-function hardware(capability, what, make) {
-  const { connected, capabilities, state } = xlr.state;
-  if (!connected || !state) return { problem: "No audio\ninterface" };
-  if (!capabilities?.[capability]) return { problem: `No ${what}\non this device` };
-  return make(state, capabilities);
+// ---------- audio interfaces and microphones ----------
+
+/**
+ * The interface a control works on: the main one, or the one its settings name when OpenXLR uses several at once.
+ * { id, model, capabilities, state, set }, model only when it was named; or { problem }.
+ */
+function unit(settings) {
+  const s = xlr.state;
+  const all = s.waveInterfaces ?? [];
+  const wanted = String(settings?.interface ?? "").trim().toLowerCase();
+  if (!wanted) return driven(all.find((u) => u.active), true);
+  const named = [(u) => u.id.toLowerCase() === wanted, (u) => u.name.toLowerCase() === wanted, (u) => modelOf(u).toLowerCase() === wanted, (u) => u.name.toLowerCase().includes(wanted)];
+  const found = named.map((is) => all.filter(is)).find((list) => list.length) ?? [];
+  if (!found.length) return { problem: `No interface\n${short(settings.interface, 14)}` };
+  if (found.length > 1) return { problem: `${found.length} are called\n${short(settings.interface, 14)}` };
+  return { ...driven(found[0], found[0].active), model: modelOf(found[0]) };
+}
+
+/** "Elgato Wave:3 (1-4)", its maker, model and USB port, without the maker and the port. */
+const modelOf = (u) => u.name.replace(/^Elgato /, "").replace(/ \([^()]*\)$/, "");
+
+/** The main interface is described at the top of the state and set with "set"; the others each have an entry. */
+function driven(entry, main) {
+  const from = main ? xlr.state : entry;
+  if (!main && !entry?.enabled) return { problem: "Interface not\nused in OpenXLR" };
+  if (!from?.connected || !from.state) return { problem: "No audio\ninterface" };
+  const id = entry?.id ?? "main";
+  return {
+    id,
+    capabilities: from.capabilities ?? {},
+    state: from.state,
+    set: (control, context, value) => change(`${control} ${id}`, context, value, [main ? { cmd: "set", control: COMMAND[control] ?? control, value } : { cmd: "setWaveControl", device: id, control: COMMAND[control] ?? control, value }]),
+  };
+}
+
+/** What the state calls one thing and the command another. */
+const COMMAND = { gainDb: "gain", gain2Db: "gain2" };
+
+const missing = (u, capability, what) => (u.capabilities[capability] ? null : `No ${what}\non this device`);
+const inputOf = (settings) => (settings?.input === "2" ? 2 : 1);
+const noInput = (u, input) => (input === 2 && !(u.capabilities.xlrInputs > 1) ? "No input 2\non this device" : null);
+
+/**
+ * Seconds until the Wave XLR Pro opens an input again: it holds it muted for a while after 48V was switched, and
+ * takes no unmute until then. OpenXLR counts on the other models too, which have no such hold.
+ */
+function settling(u, input) {
+  const n = input === 2 ? "2" : "";
+  return u.capabilities.xlrInputs > 1 && u.state[`phantomSettling${n}`] && u.state[`mute${n}`] ? u.state[`phantomSettleSeconds${n}`] || 1 : 0;
+}
+
+/** A microphone's gain and mute: an interface's input, or the microphone behind one of the mixer's channels. */
+function microphone(settings, step) {
+  const s = xlr.state;
+  const wanted = String(settings?.channel ?? "").trim();
+  if (!wanted) return input(unit(settings), inputOf(settings), step);
+  if (!s.mixer) return { problem: "Mixer\nnot ready" };
+  const channel = find(s.mixer.channels, wanted);
+  if (!channel) return { problem: `No channel\n${short(wanted, 14)}` };
+  if (channel.unitInput) {
+    const { unit: id, input: n, primary } = channel.unitInput;
+    return input(driven(s.waveInterfaces?.find((u) => u.id === id), primary), n, step, channel.name);
+  }
+  // the channel is on an interface OpenXLR knows but is not using, or not finding
+  const on = channel.binding?.unit && s.waveInterfaces?.find((u) => u.id === channel.binding.unit);
+  const unused = channel.binding?.unit && driven(on, on?.active).problem;
+  if (unused) return { problem: unused };
+  const g = channel.captureGain;
+  if (!g) return { problem: channel.captureSource && !channel.captureConnected ? `${short(channel.name, 14)}\nnot connected` : `No mic gain\non ${short(channel.name, 14)}` };
+  const names = [`capture gain ${channel.id}`, `capture mute ${channel.id}`];
+  const gain = now(names[0], g.gainDb);
+  const muted = now(names[1], Boolean(g.muted));
+  return {
+    name: channel.name,
+    value: (gain - g.minDb) / (g.maxDb - g.minDb),
+    text: decibels(gain),
+    muted,
+    turned: (ticks) => clamp(Math.round(gain + ticks * step), g.minDb, g.maxDb),
+    set: (context, v) => change(names[0], context, v, [{ cmd: "setCaptureGain", channel: channel.id, value: v }]),
+    mute: typeof g.muted === "boolean" ? (context) => change(names[1], context, !muted, [{ cmd: "setCaptureMuted", channel: channel.id, value: !muted }]) : null,
+  };
+}
+
+const decibels = (db) => `${Math.round(db)} dB`;
+
+/** One input of an interface. */
+function input(u, n, step, name) {
+  const lacks = u.problem ?? missing(u, "gain", "mic gain") ?? noInput(u, n);
+  if (lacks) return { problem: lacks };
+  const { capabilities, state } = u;
+  const [gainName, muteName] = n === 2 ? ["gain2Db", "mute2"] : ["gainDb", "mute"];
+  const max = capabilities.gainMaxDb || 80;
+  const gain = now(`${gainName} ${u.id}`, state[gainName]);
+  const muted = now(`${muteName} ${u.id}`, Boolean(state[muteName]));
+  return {
+    name: name ?? `${u.model ?? "Mic"}${capabilities.xlrInputs > 1 ? ` ${n}` : ""}`,
+    value: gain / max,
+    text: decibels(gain),
+    muted,
+    settling: settling(u, n),
+    // whole dB: no interface reports finer, and OpenXLR takes nothing else
+    turned: (ticks) => clamp(Math.round(gain + ticks * step), 0, max),
+    set: (context, v) => u.set(gainName, context, v),
+    mute: capabilities.mute ? (context) => u.set(muteName, context, !muted) : null,
+  };
 }
 
 // ---------- muting a channel ----------
@@ -271,11 +375,12 @@ function look(context, { action, settings }) {
   const t = target(action, settings);
   if (note) return { title: note.text, state: false, muted: t.muted, notice: true };
   if (t.problem) return { title: t.problem, state: false, notice: true };
-  if (armed.has(context)) return { title: `Press again\nfor 48V ${t.on ? "off" : "on"}`, state: true, notice: true };
+  if (armed.has(context)) return { title: `Press again\nfor ${t.short48} ${t.on ? "off" : "on"}`, state: true, notice: true };
   const name = short(t.name, 14);
-  if (action === "phantom" || action === "lowimpedance") return { title: `${name}\n${t.on ? "on" : "off"}`, state: t.on };
+  if (action === "phantom" || action === "lowimpedance") return { title: `${name}\n${t.on ? "on" : "off"}${t.settling ? `, wait ${t.settling} s` : ""}`, state: t.on };
   if (t.on !== undefined) return { title: name, state: t.on };
-  return { title: `${name}\n${t.muted ? "Muted" : t.text}`, state: Boolean(t.muted), muted: t.muted, level: t };
+  const wait = t.settling ? `48V: ${t.settling} s` : null;
+  return { title: `${name}\n${wait ?? (t.muted ? "Muted" : t.text)}`, state: Boolean(t.muted), muted: t.muted, level: wait ? { ...t, text: wait } : t };
 }
 
 function render(context) {
@@ -339,6 +444,8 @@ function press(context, { action, settings }, held) {
     }
     default:
       if (!t.mute) return;
+      // the interface takes no unmute until then, and opens the microphone by itself
+      if (t.settling) return notice(context, `48V settling\nwait ${t.settling} s`);
       t.mute(context);
       renderAll();
       feedback(context);

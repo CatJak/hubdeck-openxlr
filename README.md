@@ -1,14 +1,14 @@
 # OpenXLR for HubDeck
 
 A [HubDeck](https://github.com/Przemotar/hubdeck) plugin that puts
-[OpenXLR](https://github.com/emaspa/openxlr) on the deck: its mixer on the faders and knobs, the
-Wave XLR's microphone and headphones, 48V, profiles and the soundboard.
+[OpenXLR](https://github.com/emaspa/openxlr) on the deck: its mixer on the faders and knobs, your
+microphone and headphones, 48V, profiles and the soundboard.
 
 | Action | Where | What the control does |
 |---|---|---|
 | **Channel** | fader, knob, roller, dial, key | Sets one channel's volume (Game, Music, Voice Chat, XLR 1, ...). A press mutes it in every mix; the next press opens it again. |
 | **Mix** | fader, knob, roller, dial, key | The same for a mix's master (Monitor A, Stream, Chat, ...). |
-| **Microphone** | knob, roller, dial, key | Turns the interface's microphone gain, in whole dB. A press mutes the microphone on the interface itself. |
+| **Microphone** | knob, roller, dial, key | Turns the microphone's gain, in whole dB. A press mutes the microphone itself, for every program. |
 | **Headphone volume** | knob, roller, dial | Turns the interface's headphone volume. |
 | **48V phantom power** | key | Press once to arm it, again within 3 seconds to switch it on or off. |
 | **Low impedance** | key | Switches the headphones' low impedance mode. |
@@ -23,6 +23,24 @@ muted; turning any other control shows its level there for a moment.
 
 **Opening a muted channel** brings back only the mixes it was heard in before. Your microphone is
 normally muted in the monitor mixes, so that you don't hear yourself, and it stays so.
+
+## Which hardware
+
+The plugin works with every interface OpenXLR supports: Wave XLR (first generation, MK.2 and Pro),
+XLR Dock (both), Wave:1, Wave:3 (both) and Wave Neo. A control for something yours doesn't have
+says so, like `No 48V on this device`. The gain goes as far as each model allows.
+
+With one interface there is nothing to set. The rest is for more than that:
+
+| Setting | On | What to put in |
+|---|---|---|
+| **Input** | Microphone, 48V | 1 or 2, on a Wave XLR Pro |
+| **Headphones** | Headphone volume | 1 or 2, on a Wave XLR Pro |
+| **Interface** | Microphone, Headphone volume, 48V, Low impedance | Blank for the main interface, the one in OpenXLR's header. For one that OpenXLR drives as an additional interface, its model, like `Wave:3`. With two of the same model, its whole name, like `Elgato Wave:3 (1-4)`, or just the part in brackets, its USB port. |
+| **Microphone channel** | Microphone | For a microphone of any other brand: the name of its channel in OpenXLR. Its gain is then the level the system has for it, the same as in your desktop's sound settings. |
+
+After 48V is switched, a Wave XLR Pro keeps that input muted for about 13 seconds and takes no
+unmute until it is done. The keys count the seconds down, and the microphone opens by itself.
 
 ## What you need
 
@@ -66,7 +84,7 @@ git -C ~/.local/share/dev.hubdeck.app/plugins/io.github.catjak.openxlr pull
 
 Channels, mixes, profiles and clips are typed into the control's settings by the name OpenXLR
 shows; upper and lower case don't matter. A name that isn't there shows as `No channel` with the
-name. These list the names OpenXLR has:
+name. These list the names OpenXLR has, for channels, mixes and interfaces:
 
 ```bash
 curl -s --unix-socket "$XDG_RUNTIME_DIR/openxlr/control.sock" http://localhost/api/v1/channels | python3 -c 'import json,sys; [print(x["name"]) for x in json.load(sys.stdin)]'
@@ -74,6 +92,10 @@ curl -s --unix-socket "$XDG_RUNTIME_DIR/openxlr/control.sock" http://localhost/a
 
 ```bash
 curl -s --unix-socket "$XDG_RUNTIME_DIR/openxlr/control.sock" http://localhost/api/v1/mixes | python3 -c 'import json,sys; [print(x["name"]) for x in json.load(sys.stdin)]'
+```
+
+```bash
+curl -s --unix-socket "$XDG_RUNTIME_DIR/openxlr/control.sock" http://localhost/api/v1/state | python3 -c 'import json,sys; [print(x["name"], "- main" if x["active"] else "- additional" if x["enabled"] else "- not used") for x in json.load(sys.stdin)["waveInterfaces"]]'
 ```
 
 ## Limits
@@ -89,7 +111,7 @@ curl -s --unix-socket "$XDG_RUNTIME_DIR/openxlr/control.sock" http://localhost/a
 
 ## Testing on your deck
 
-The plugin has not run on a real deck or with a real Wave XLR yet (see [Tests](#tests)). This is
+The plugin has not run on a real deck or with a real interface yet (see [Tests](#tests)). This is
 what to try, what you should see, and what to run when you don't.
 
 1. **It connects.** Put **Channel** on a key with `Game`. It shows `Game` and its volume. If it
@@ -139,6 +161,11 @@ what to try, what you should see, and what to run when you don't.
     systemctl --user stop openxlr-daemon
     ```
 
+12. **Only if you have them.** A microphone of another brand: add it to OpenXLR as a channel, put
+    that name in **Microphone channel**, and turn and press it; your desktop's sound settings show
+    the same level and mute. A second interface: name it under **Interface**; only that one changes.
+    A Wave XLR Pro: try **Input** 2 and **Headphones** 2, and watch the countdown after 48V.
+
 If anything else goes wrong, this is what the plugin told HubDeck:
 
 ```bash
@@ -168,12 +195,14 @@ npm test
 ```
 
 `test/e2e.mjs` runs the plugin against a fake HubDeck and a fake OpenXLR (`test/fake-openxlr.mjs`)
-that behaves like version 0.9.10 with a first-generation Wave XLR. It uses a folder of its own and
+that behaves like version 0.9.10, with each of the nine interfaces. It uses a folder of its own and
 never reaches an OpenXLR of yours.
 
-Version 0.1.0 was also run against OpenXLR 0.9.10 itself, built from source, with a file standing
-in for the Wave XLR's USB side. It has not run in the real HubDeck, on a deck, or with a real Wave
-XLR.
+Version 0.2.0 was also run against OpenXLR 0.9.10 itself, built from source, with files standing in
+for the USB side of all nine interfaces, for two at once, and with a virtual microphone in place of
+another brand's. **No real interface was used, of any model.** These runs show that the plugin and
+OpenXLR understand each other, not what the hardware does with it. It has also not run in the real
+HubDeck or on a deck.
 
 ## License
 

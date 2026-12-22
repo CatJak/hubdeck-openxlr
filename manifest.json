@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.openxlr",
   "name": "OpenXLR",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "command": "node plugin.js",
   "permissions": [
     "files"
@@ -100,7 +100,7 @@
     {
       "id": "mic",
       "name": "Microphone",
-      "description": "The audio interface's microphone input. A knob, roller or the dial sets its gain; a press mutes it on the interface itself. Red while muted.",
+      "description": "A microphone's gain and mute. A knob, roller or the dial sets the gain; a press mutes the microphone itself, for every program. Works on the audio interface's input, or on the microphone of any other brand that has a channel in OpenXLR. Red while muted.",
       "icon": "mic",
       "inputs": [
         "press",
@@ -126,6 +126,36 @@
               "3 dB"
             ]
           ]
+        },
+        {
+          "key": "input",
+          "label": "Input",
+          "type": "select",
+          "default": "1",
+          "options": [
+            [
+              "1",
+              "1"
+            ],
+            [
+              "2",
+              "2 (Wave XLR Pro)"
+            ]
+          ]
+        },
+        {
+          "key": "interface",
+          "label": "Interface (blank: the main one)",
+          "type": "text",
+          "default": "",
+          "help": "Only when OpenXLR uses several interfaces at once: the name it shows for this one, or its model, e.g. Wave:3."
+        },
+        {
+          "key": "channel",
+          "label": "Microphone channel (blank: the interface's input)",
+          "type": "text",
+          "default": "",
+          "help": "For a microphone of another brand, which has no interface settings: the name of its channel in OpenXLR."
         }
       ]
     },
@@ -161,6 +191,29 @@
               "10%"
             ]
           ]
+        },
+        {
+          "key": "output",
+          "label": "Headphones",
+          "type": "select",
+          "default": "1",
+          "options": [
+            [
+              "1",
+              "1"
+            ],
+            [
+              "2",
+              "2 (Wave XLR Pro)"
+            ]
+          ]
+        },
+        {
+          "key": "interface",
+          "label": "Interface (blank: the main one)",
+          "type": "text",
+          "default": "",
+          "help": "Only when OpenXLR uses several interfaces at once: the name it shows for this one, or its model, e.g. Wave:3."
         }
       ]
     },
@@ -172,7 +225,31 @@
       "inputs": [
         "press"
       ],
-      "params": []
+      "params": [
+        {
+          "key": "input",
+          "label": "Input",
+          "type": "select",
+          "default": "1",
+          "options": [
+            [
+              "1",
+              "1"
+            ],
+            [
+              "2",
+              "2 (Wave XLR Pro)"
+            ]
+          ]
+        },
+        {
+          "key": "interface",
+          "label": "Interface (blank: the main one)",
+          "type": "text",
+          "default": "",
+          "help": "Only when OpenXLR uses several interfaces at once: the name it shows for this one, or its model, e.g. Wave:3."
+        }
+      ]
     },
     {
       "id": "lowimpedance",
@@ -182,7 +259,15 @@
       "inputs": [
         "press"
       ],
-      "params": []
+      "params": [
+        {
+          "key": "interface",
+          "label": "Interface (blank: the main one)",
+          "type": "text",
+          "default": "",
+          "help": "Only when OpenXLR uses several interfaces at once: the name it shows for this one, or its model, e.g. Wave:3."
+        }
+      ]
     },
     {
       "id": "profile",
